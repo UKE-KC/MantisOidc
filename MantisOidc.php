@@ -1,15 +1,28 @@
 <?php
 require_once __DIR__ . '/vendor/autoload.php';
 use Jumbojett\OpenIDConnectClient;
-
-class MantisOIDCPlugin extends MantisPlugin {
-
+ 
+/**
+ * Oidc client that records the authorization URL instead of sending a
+ * Location header and exiting, so that a background (fetch) request can hand
+ * the URL to the browser as a JSON 'redirect'.
+ */
+class MantisOidcClient extends OpenIDConnectClient {
+  public $authorizationUrl = null;
+ 
+  public function redirect($url) {
+    $this->authorizationUrl = $url;
+  }
+}
+ 
+class MantisOidcPlugin extends MantisPlugin {
+ 
   var $cmv_pages;
   var $current_page;
-
+ 
   function register() {
     $this->name = 'Mantis OpenID-Connect';
-    $this->description = 'Add OIDC authentication to MantisBT. Fork of FSD-Christian-ADM/MantisOIDC.';
+    $this->description = 'Add Oidc authentication to MantisBT. Fork of FSD-Christian-ADM/MantisOidc.';
     $this->page = '';
     $this->version = '1.0.1';
     $this->requires = array(
@@ -17,9 +30,9 @@ class MantisOIDCPlugin extends MantisPlugin {
     );
     $this->author = 'odeppe';
     $this->contact = 'o.deppe@uke.de';
-    $this->url = 'https://github.com/UKE-KC/MantisOIDC';
+    $this->url = 'https://github.com/UKE-KC/MantisOidc';
   }
-
+ 
   function init() {
     $this->cmv_pages = array(
       'login_page.php',
@@ -27,33 +40,35 @@ class MantisOIDCPlugin extends MantisPlugin {
     );
     $this->current_page = basename($_SERVER['PHP_SELF']);
   }
-
+ 
   function hooks() {
     return array(
       'EVENT_LAYOUT_RESOURCES' => 'resources'
     );
   }
-
+ 
   function config() {
     return array(
       'clientId' => '',
-      'clientSecret' => ''
+      'clientSecret' => '',
+      # create Mantis users automatically on their first successful Oidc login
+      'autoCreateUsers' => ON
     );
   }
-
+ 
   function resources() {
     if (!in_array($this->current_page, $this->cmv_pages)) {
       return '';
     }
     if ('true' == plugin_config_get('auto_login', false)) {
       // stash deep link so user can access the desired page after logging in
-      $_SESSION['plugin_MantisOIDC_get_param_stash'] = $_GET;
-      print_header_redirect(plugin_page('oidcStart', true));
+      $_SESSION['plugin_MantisOidc_get_param_stash'] = $_GET;
+      print_header_redirect(plugin_page('start', true));
     } else {
       return '
-        <meta name="oidcStart" content="' . plugin_page('oidcStart') . '" />
-        <meta name="MantisOIDC_seperator_text" content="' . plugin_lang_get('seperator_text') . '" />
-        <meta name="MantisOIDC_hide_credentials_login" content="' . 
+        <meta name="start" content="' . plugin_page('start') . '" />
+        <meta name="MantisOidc_seperator_text" content="' . plugin_lang_get('seperator_text') . '" />
+        <meta name="MantisOidc_hide_credentials_login" content="' . 
           plugin_config_get('hide_credentials_login', 'false') . '" />                    
         <style>
           #plugin_mantisoidc_separator {
@@ -97,7 +112,7 @@ class MantisOIDCPlugin extends MantisPlugin {
       ';
     }
   }
-
+ 
   public static function newOidcClient($p_page) {
     $oidcConfigFile = plugin_config_get('oidcConfigFile');
     $secretFile = plugin_config_get('secretFile');
@@ -105,26 +120,58 @@ class MantisOIDCPlugin extends MantisPlugin {
     if ($param['end_session_endpoint'] ?? false) {
       $param['end_session_endpoint'] = $param['issuer'].'/logout';
     }
-
-    $oidc = new OpenIDConnectClient(
+ 
+    $client = new MantisOidcClient(
       $param['issuer'],
       plugin_config_get('clientID'),
       file_get_contents($secretFile)
     );
-    $oidc->providerConfigParam($param);
-    $oidc->setRedirectUrl(config_get('path') . plugin_page($p_page, true));
-    $oidc->setTokenEndpointAuthMethodsSupported(['client_secret_post']);
-    return $oidc;
+    $client->providerConfigParam($param);
+    $client->setRedirectUrl(config_get('path') . plugin_page($p_page, true));
+    $client->setTokenEndpointAuthMethodsSupported(['client_secret_post']);
+    return $client;
   }
-
-  public static function render_progress_page($p_message, $p_url, $p_mode) {
-    assert($p_mode == 'ajax' or $p_mode == 'redirect', 'bad mode parameter');
-    // Prevent caching of intermediate auth pages
+ 
+  /**
+   * One URL, two behaviours, selected by the X-Requested-With header:
+   *  - browser navigation: paint the progress shell, which re-requests this same URL
+   *  - background request: run $p_handler and answer with JSON
+   *
+   * The handler returns an array with an optional 'status' and either 'next'
+   * (URL of the next background step), 'redirect' (URL to navigate to) or
+   * 'error'. Exceptions are reported as errors.
+   */
+  public static function step($p_message, callable $p_handler) {
+    $t_is_ajax = isset($_SERVER['HTTP_X_REQUESTED_WITH']) &&
+      strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest';
+ 
     header('Cache-Control: no-store, no-cache, must-revalidate');
+ 
+    if (!$t_is_ajax) {
+      self::render_progress_page($p_message, $_SERVER['REQUEST_URI']);
+      exit;
+    }
+ 
+    header('Content-Type: application/json; charset=utf-8');
+    try {
+      echo json_encode($p_handler());
+    }
+    catch (Exception $e) {
+      http_response_code(400);
+      echo json_encode(array(
+        'error' => $e->getMessage(),
+        'file'  => $e->getFile(),
+        'line'  => $e->getLine()
+      ));
+    }
+    exit;
+  }
+ 
+  private static function render_progress_page($p_message, $p_url) {
     header('Content-Type: text/html; charset=utf-8');
     $message = htmlspecialchars($p_message, ENT_QUOTES, 'UTF-8');
-    $url = htmlspecialchars(config_get('path') . $p_url, ENT_QUOTES, 'UTF-8');
-    $js = htmlspecialchars(plugin_file('redirect.js') , ENT_QUOTES, 'UTF-8');
+    $url = htmlspecialchars($p_url, ENT_QUOTES, 'UTF-8');
+    $js = htmlspecialchars(plugin_file('progress.js'), ENT_QUOTES, 'UTF-8');
 ?>
     <!DOCTYPE html>
     <html>
@@ -141,19 +188,20 @@ class MantisOIDCPlugin extends MantisPlugin {
         </style>
       </head>
       <body>
-        <div class="card" id="oidc-status" data-<?php echo $p_mode; ?>-url="<?php echo $url; ?>">
+        <div class="card" id="oidc-status" data-url="<?php echo $url; ?>">
           <?php echo $message; ?>
         </div>
       </body>
     </html>
-    <?php
-    if ('redirect' == $p_mode) {
-      // Force PHP/Webserver to send the HTML to the browser immediately
-      while (ob_get_level() > 0) {
-        ob_end_flush();
-      }
-      flush();
-    }
+<?php
   }
+
+  public static function user_unavailable_msg() {
+    return sprintf(
+      plugin_lang_get( 'user_not_available' ),
+      string_html_specialchars( config_get_global( 'webmaster_email' ) )
+    );
+  }
+
 }
-?>
+// .
