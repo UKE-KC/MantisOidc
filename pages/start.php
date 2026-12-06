@@ -11,4 +11,4 @@ if (!isset($_GET['go'])) {
 
 $client = MantisOidcPlugin::newOidcClient('redirect');
 $client->authenticate();
-?>
+// .

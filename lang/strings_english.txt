@@ -6,3 +6,4 @@ $s_plugin_MantisOidc_login_button_default = 'Sign in';
 $s_plugin_MantisOidc_seperator_text = 'OR';
 $s_plugin_MantisOidc_user_not_available = 'Sorry, there is no account associated with the provided login data. Please contact an <a href="mailto:%1$s" title="Contact Admin.">Administrator</a>';
 
+// .

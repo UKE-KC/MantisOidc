@@ -37,3 +37,4 @@ MantisOidcPlugin::step('Creating your account …', function () {
     'next'   => config_get('path') . plugin_page('login', true)
   );
 });
+// .

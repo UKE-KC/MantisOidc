@@ -49,3 +49,4 @@ MantisOidcPlugin::step('Setting up your session …', function () {
     'redirect' => string_sanitize_url(rtrim($t_redirect, '/'))
   );
 });
+// .
