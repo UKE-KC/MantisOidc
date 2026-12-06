@@ -24,7 +24,7 @@ class MantisOidcPlugin extends MantisPlugin {
     $this->name = 'Mantis OpenID-Connect';
     $this->description = 'Add Oidc authentication to MantisBT. Fork of FSD-Christian-ADM/MantisOidc.';
     $this->page = '';
-    $this->version = '1.0.1';
+    $this->version = '1.1.0';
     $this->requires = array(
       'MantisCore' => '2.29.0'
     );
